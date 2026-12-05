@@ -1,0 +1,72 @@
+{
+  "name": "LendLoop - 01 Request Notification",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "lendloop-request-events",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "id": "webhook-trigger",
+      "name": "Webhook (Convex Loan Event)",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [200, 300]
+    },
+    {
+      "parameters": {
+        "jsCode": "const crypto = require('crypto');\n\nconst secret = process.env.N8N_WEBHOOK_SECRET;\nif (!secret) {\n  throw new Error('N8N_WEBHOOK_SECRET is not configured in n8n environment');\n}\n\nconst item = $input.first().json;\nconst headers = item.headers || {};\nconst timestamp = headers['x-lendloop-timestamp'];\nconst signature = headers['x-lendloop-signature'];\nconst body = item.body;\n\nif (!timestamp || !signature || !body) {\n  throw new Error('Missing required HMAC headers or body');\n}\n\nconst ageMs = Math.abs(Date.now() - Number(timestamp));\nif (!Number.isFinite(ageMs) || ageMs > 5 * 60 * 1000) {\n  throw new Error('Webhook timestamp expired or invalid');\n}\n\nconst rawBody = typeof body === 'string' ? body : JSON.stringify(body);\nconst expected = 'sha256=' + crypto\n  .createHmac('sha256', secret)\n  .update(`${timestamp}.${rawBody}`)\n  .digest('hex');\n\nconst sigBuf = Buffer.from(signature);\nconst expBuf = Buffer.from(expected);\nif (sigBuf.length !== expBuf.length || !crypto.timingSafeEqual(sigBuf, expBuf)) {\n  throw new Error('Invalid HMAC signature');\n}\n\nreturn [{ json: body }];"
+      },
+      "id": "verify-hmac",
+      "name": "Verify HMAC-SHA256 Signature",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [440, 300],
+      "retryOnFail": true,
+      "maxTries": 3
+    },
+    {
+      "parameters": {
+        "jsCode": "const data = $input.first().json;\n\n// Data minimization: only keep fields required to notify the user\nconst notification = {\n  idempotencyKey: data.idempotencyKey,\n  toEmail: data.recipientEmail,\n  toName: data.recipientName,\n  subject: `[LendLoop] ${data.toolName} request is now ${data.status}`,\n  message: `Hi ${data.recipientName}, ${data.actorName} updated the borrow request for \"${data.toolName}\" (${data.startDate} to ${data.endDate}) to status: ${data.status}.`,\n  loggedAt: new Date().toISOString()\n};\n\nconsole.log('[LendLoop Notification]', JSON.stringify(notification));\n\nreturn [{ json: { ok: true, notification } }];"
+      },
+      "id": "send-notification",
+      "name": "Format & Log Notification",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [680, 300],
+      "retryOnFail": true,
+      "maxTries": 3
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ $json }}",
+        "options": {
+          "responseCode": 200
+        }
+      },
+      "id": "respond-ok",
+      "name": "Respond 200 OK",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [920, 300]
+    }
+  ],
+  "connections": {
+    "Webhook (Convex Loan Event)": {
+      "main": [[{ "node": "Verify HMAC-SHA256 Signature", "type": "main", "index": 0 }]]
+    },
+    "Verify HMAC-SHA256 Signature": {
+      "main": [[{ "node": "Format & Log Notification", "type": "main", "index": 0 }]]
+    },
+    "Format & Log Notification": {
+      "main": [[{ "node": "Respond 200 OK", "type": "main", "index": 0 }]]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "saveManualExecutions": true,
+    "errorWorkflow": "LendLoop - 03 Error Handler"
+  }
+}
